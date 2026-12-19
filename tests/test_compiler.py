@@ -5,7 +5,8 @@ from unittest import mock
 import pytest
 import solcx
 from ape import Project, reverts
-from ape.exceptions import CompilerError
+from ape.contracts import ContractContainer
+from ape.exceptions import CompilerError, CustomError
 from ape.utils import get_full_extension
 from ethpm_types import ContractType
 from packaging.version import Version
@@ -1022,6 +1023,47 @@ def test_enrich_error_when_custom(compiler, project, owner, not_owner, connectio
         contract.withdraw(sender=not_owner)
 
     assert err.value.inputs == {"addr": not_owner.address, "counter": 123}
+
+
+def test_enrich_error_from_library_assembly(tmp_path, compiler, owner, connection):
+    project = create_solidity_project(
+        tmp_path,
+        {
+            "SafeTransferLib.sol": """
+pragma solidity ^0.8.4;
+
+library SafeTransferLib {
+    error TransferFromFailed();
+
+    function safeTransferFrom() internal pure {
+        assembly {
+            mstore(0, 0x7939f424)
+            revert(28, 4)
+        }
+    }
+}
+""",
+            "Caller.sol": """
+pragma solidity ^0.8.4;
+
+import {SafeTransferLib} from "./SafeTransferLib.sol";
+
+contract Caller {
+    function transfer() external pure {
+        SafeTransferLib.safeTransferFrom();
+    }
+}
+""",
+        },
+    )
+    path = project.contracts_folder / "Caller.sol"
+    (caller,) = compiler.compile((path,), project=project)
+    contract = owner.deploy(ContractContainer(caller))
+    with pytest.raises(CustomError) as err:
+        contract.transfer()
+
+    assert err.value.name == "TransferFromFailed"
+    assert err.value.inputs == {}
 
 
 def test_enrich_error_when_custom_in_constructor(compiler, project, owner, not_owner, connection):
