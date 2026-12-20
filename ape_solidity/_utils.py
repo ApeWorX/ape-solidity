@@ -220,10 +220,11 @@ def get_single_import_lines(source_path: Path) -> list[str]:
     source_lines = source_path.read_text(encoding="utf8").splitlines()
     num_lines = len(source_lines)
     for line_number, ln in enumerate(source_lines):
-        if not ln.startswith("import"):
+        stripped = ln.lstrip()
+        if not re.match(r"^import(?:\s|[\"'{*])", stripped):
             continue
 
-        import_str = ln
+        import_str = stripped
         second_line_number = line_number
         while ";" not in import_str:
             second_line_number += 1
@@ -234,7 +235,6 @@ def get_single_import_lines(source_path: Path) -> list[str]:
             import_str += f" {next_line.strip()}"
 
         import_set.add(import_str)
-        line_number += 1
 
     return list(import_set)
 
