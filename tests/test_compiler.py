@@ -1066,6 +1066,53 @@ contract Caller {
     assert err.value.inputs == {}
 
 
+def test_compile_includes_errors_from_transitive_library(tmp_path, compiler):
+    project = create_solidity_project(
+        tmp_path,
+        {
+            "SafeTransferLib.sol": """
+pragma solidity ^0.8.4;
+
+library SafeTransferLib {
+    error TransferFromFailed();
+
+    function safeTransferFrom() internal pure {
+        assembly {
+            mstore(0, 0x7939f424)
+            revert(28, 4)
+        }
+    }
+}
+""",
+            "Helper.sol": """
+pragma solidity ^0.8.4;
+
+import {SafeTransferLib} from "./SafeTransferLib.sol";
+
+abstract contract Helper {
+    function _transfer() internal pure {
+        SafeTransferLib.safeTransferFrom();
+    }
+}
+""",
+            "Caller.sol": """
+pragma solidity ^0.8.4;
+
+import {Helper} from "./Helper.sol";
+
+contract Caller is Helper {
+    function transfer() external pure {
+        _transfer();
+    }
+}
+""",
+        },
+    )
+    path = project.contracts_folder / "Caller.sol"
+    (caller,) = compiler.compile((path,), project=project)
+    assert [abi.name for abi in caller.abi if abi.type == "error"] == ["TransferFromFailed"]
+
+
 def test_enrich_error_when_custom_in_constructor(compiler, project, owner, not_owner, connection):
     # Deploy so Ape know about contract type.
     with reverts(project.HasError.Unauthorized) as err:
