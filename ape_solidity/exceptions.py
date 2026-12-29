@@ -14,10 +14,20 @@ class SolcInstallError(CompilerError):
     and unable to be installed.
     """
 
-    def __init__(self):
+    def __init__(self, message: str | None = None):
         super().__init__(
-            "No versions of `solc` installed and unable to install latest `solc` version."
+            message
+            or "No versions of `solc` installed and unable to install latest `solc` version."
         )
+
+
+MIRROR_VERSION_RESOLUTION_HELP = (
+    "An artifact registry is configured for solc downloads "
+    "(`solidity.artifact_base_url` or `SOLCX_ARTIFACT_BASE_URL`), so installable "
+    "compiler versions cannot be listed. Set `solidity.version` in ape-config.yaml, "
+    "use an exact pragma such as `pragma solidity 0.8.28;`, or install the required "
+    "compiler version first."
+)
 
 
 class SolcCompileError(CompilerError):

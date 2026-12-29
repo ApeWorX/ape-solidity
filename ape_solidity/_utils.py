@@ -82,6 +82,39 @@ class SolidityVersionSpecifier:
     def filter(self, versions: Iterable[Version]) -> Iterable[Version]:
         return (version for version in versions if self.match(version))
 
+    @property
+    def exact_version(self) -> Version | None:
+        """
+        Return the single compiler version this specifier pins, if it pins one.
+
+        Bare versions and ``=`` constraints with three numeric parts, such as
+        ``0.8.28`` or ``=0.8.28``, are exact. Range operators and two-part
+        versions such as ``0.8`` are not.
+        """
+        found: Version | None = None
+        for conjunction in self._ranges:
+            conjunction_exact: Version | None = None
+            for prefix, numbers, levels_present in conjunction:
+                if prefix == "=" and levels_present == 3 and WILDCARD_VERSION_PART not in numbers:
+                    candidate = Version(f"{numbers[0]}.{numbers[1]}.{numbers[2]}")
+                    if conjunction_exact is not None and conjunction_exact != candidate:
+                        return None
+
+                    conjunction_exact = candidate
+
+            if conjunction_exact is None:
+                return None
+
+            if found is None:
+                found = conjunction_exact
+            elif found != conjunction_exact:
+                return None
+
+        if found is not None and found in self:
+            return found
+
+        return None
+
 
 def _as_solidity_semver(version: Version) -> SoliditySemVer:
     release = ".".join(str(part) for part in (*version.release[:3], 0, 0)[:3])
