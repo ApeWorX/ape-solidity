@@ -154,9 +154,9 @@ class SolidityConfig(PluginConfig):
     Solidity GitHub release assets, such as a JFrog Artifactory or
     Sonatype Nexus repository. When set, ``solc`` binaries are downloaded
     from ``<artifact_base_url>/vX.Y.Z/<asset name>`` instead of the default
-    sources. Version listing is unavailable in this mode, so pin
-    ``solidity.version`` or use exact pragmas when the needed compiler is
-    not already installed.
+    sources. Version listing is attempted against the mirror and, if the
+    mirror cannot be browsed, compilers are resolved from
+    ``solidity.version``, exact pragmas, and already-installed versions.
     """
 
 
@@ -188,22 +188,9 @@ class SolidityCompiler(CompilerAPI):
 
     @cached_property
     def available_versions(self) -> list[Version]:
-        if self._using_artifact_mirror():
-            return []
-
-        try:
-            return get_installable_solc_versions(
-                artifact_base_url=self._configured_artifact_base_url()
-            )
-        except ConnectionError:
-            # Compiling offline
-            logger.warning("Internet connection required to fetch installable Solidity versions.")
-            return []
-        except SolcInstallationError:
-            logger.warning(
-                f"Unable to list installable Solidity versions. {MIRROR_VERSION_RESOLUTION_HELP}"
-            )
-            return []
+        versions, listing_failed = self._fetch_installable_versions()
+        self._local_listing_failed = listing_failed
+        return versions
 
     def _configured_artifact_base_url(self, project: ProjectManager | None = None) -> str | None:
         pm = project or self.local_project
@@ -225,11 +212,58 @@ class SolidityCompiler(CompilerAPI):
             version, artifact_base_url=self._configured_artifact_base_url(project)
         )
 
-    def _get_available_versions(self, project: ProjectManager | None = None) -> list[Version]:
-        if self._using_artifact_mirror(project):
-            return []
+    def _fetch_installable_versions(
+        self, project: ProjectManager | None = None
+    ) -> tuple[list[Version], bool]:
+        try:
+            return (
+                get_installable_solc_versions(
+                    artifact_base_url=self._configured_artifact_base_url(project)
+                ),
+                False,
+            )
+        except ConnectionError:
+            # Compiling offline
+            logger.warning("Internet connection required to fetch installable Solidity versions.")
+            return [], True
+        except SolcInstallationError as err:
+            logger.warning(f"Unable to list installable Solidity versions. {err}")
+            return [], True
 
-        return self.available_versions
+    def _get_available_versions(self, project: ProjectManager | None = None) -> list[Version]:
+        if self._uses_local_listing_config(project):
+            return self.available_versions
+
+        key = self._listing_cache_key(project)
+        if key not in self._project_available_versions:
+            versions, listing_failed = self._fetch_installable_versions(project)
+            self._project_available_versions[key] = versions
+            self._project_listing_failed[key] = listing_failed
+
+        return self._project_available_versions[key]
+
+    def _uses_local_listing_config(self, project: ProjectManager | None = None) -> bool:
+        return self._configured_artifact_base_url(project) == self._configured_artifact_base_url()
+
+    def _listing_cache_key(self, project: ProjectManager | None = None) -> str:
+        return self._configured_artifact_base_url(project) or ""
+
+    def _listing_failed(self, project: ProjectManager | None = None) -> bool:
+        if self._uses_local_listing_config(project):
+            # Populate the cached local listing and failure flag.
+            _ = self.available_versions
+            return getattr(self, "_local_listing_failed", False)
+
+        self._get_available_versions(project)
+        return self._project_listing_failed.get(self._listing_cache_key(project), False)
+
+    @cached_property
+    def _project_listing_failed(self) -> dict[str, bool]:
+        return {}
+
+    @cached_property
+    def _project_available_versions(self) -> dict[str, list[Version]]:
+        return {}
 
     @property
     def installed_versions(self) -> list[Version]:
@@ -326,16 +360,16 @@ class SolidityCompiler(CompilerAPI):
         pm = project or self.local_project
         all_paths = _validate_can_compile(all_paths)
         versions = set()
-        using_mirror = self._using_artifact_mirror(pm)
+        listing_failed = self._listing_failed(pm)
         options = (
-            self.installed_versions if using_mirror else self._get_available_versions(project=pm)
+            self.installed_versions if listing_failed else self._get_available_versions(project=pm)
         )
         for path in all_paths:
             # Make sure we have the compiler available to compile this
             if version_spec := get_pragma_spec_from_path(path):
                 if selected_version := select_version(version_spec, options):
                     versions.add(selected_version.base_version)
-                elif using_mirror and (exact_version := version_spec.exact_version):
+                elif listing_failed and (exact_version := version_spec.exact_version):
                     versions.add(exact_version.base_version)
 
         return versions
@@ -836,7 +870,9 @@ class SolidityCompiler(CompilerAPI):
             self._install_solc(selected, project=project)
             return add_commit_hash(selected)
 
-        if selected := self._exact_version_for_mirror(pragma_map.values(), project=project):
+        if selected := self._exact_version_when_listing_failed(
+            pragma_map.values(), project=project
+        ):
             self._install_solc(selected, project=project)
             return add_commit_hash(selected)
 
@@ -845,7 +881,7 @@ class SolidityCompiler(CompilerAPI):
             for path, pragma_spec in pragma_map.items()
         )
         installed_versions = _format_versions(self.installed_versions)
-        if self._using_artifact_mirror(project):
+        if self._listing_failed(project):
             raise CompilerError(
                 "Unable to determine an exact Solidity compiler version for "
                 f"the combined pragma constraints: {source_ids}. "
@@ -914,7 +950,7 @@ class SolidityCompiler(CompilerAPI):
                 return pragma_spec
 
             # None of the installed versions match, and we are unable to install.
-            if self._using_artifact_mirror(project):
+            if self._listing_failed(project):
                 raise CompilerError(
                     f"Solidity version specification '{pragma_spec}' could not be met. "
                     f"{MIRROR_VERSION_RESOLUTION_HELP}"
@@ -934,14 +970,14 @@ class SolidityCompiler(CompilerAPI):
         ):
             return compiler_version
 
-        return self._exact_version_for_mirror((pragma_spec,), project=project)
+        return self._exact_version_when_listing_failed((pragma_spec,), project=project)
 
-    def _exact_version_for_mirror(
+    def _exact_version_when_listing_failed(
         self,
         pragma_specs: Iterable[SolidityVersionSpecifier],
         project: ProjectManager | None = None,
     ) -> Version | None:
-        if not self._using_artifact_mirror(project):
+        if not self._listing_failed(project):
             return None
 
         specs = list(pragma_specs)
@@ -957,7 +993,7 @@ class SolidityCompiler(CompilerAPI):
         return None
 
     def _solc_install_error(self, project: ProjectManager | None = None) -> SolcInstallError:
-        if self._using_artifact_mirror(project):
+        if self._listing_failed(project):
             return SolcInstallError(
                 "No versions of `solc` installed and unable to determine which "
                 f"compiler version to install. {MIRROR_VERSION_RESOLUTION_HELP}"

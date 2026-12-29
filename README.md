@@ -63,10 +63,10 @@ solidity:
 The plugin passes this URL through to `py-solc-x`, which downloads compiler binaries from `<artifact_base_url>/vX.Y.Z/<official release asset name>`.
 The mirror must store the official GitHub release assets using that layout, including the leading `v` in the version tag.
 
-When a mirror is configured, the registry is not assumed to provide a version index.
-`ape-solidity` cannot list installable compiler versions, so it resolves compilers from `solidity.version`, exact pragmas such as `pragma solidity 0.8.28;`, and versions that are already installed.
-Range pragmas such as `^0.8.0` require either a matching installed compiler or an explicit `solidity.version`.
-If the needed version cannot be determined, compilation fails with an error asking you to pin the compiler version.
+When a mirror is configured, `ape-solidity` asks `py-solc-x` to list versions from that registry.
+If the mirror is browsable, version selection works the same way as with the default sources, including range pragmas such as `^0.8.0`.
+If listing fails because the mirror cannot be browsed, `ape-solidity` falls back to `solidity.version`, exact pragmas such as `pragma solidity 0.8.28;`, and versions that are already installed.
+If the needed version still cannot be determined, compilation fails with an error asking you to pin the compiler version.
 
 You can also set the `SOLCX_ARTIFACT_BASE_URL` environment variable.
 The `solidity.artifact_base_url` config value takes precedence when both are set.

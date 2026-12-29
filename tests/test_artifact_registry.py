@@ -4,6 +4,7 @@ import pytest
 from ape import Project
 from ape.exceptions import CompilerError
 from packaging.version import Version
+from solcx.exceptions import SolcInstallationError
 
 from ape_solidity._utils import get_pragma_spec_from_str
 from ape_solidity.exceptions import SolcInstallError
@@ -26,6 +27,9 @@ def create_solidity_project(tmp_path, sources, config_yaml="name: SolidityProjec
 
 def _clear_compiler_caches(compiler):
     compiler.__dict__.pop("available_versions", None)
+    compiler.__dict__.pop("_local_listing_failed", None)
+    compiler.__dict__.pop("_project_listing_failed", None)
+    compiler.__dict__.pop("_project_available_versions", None)
 
 
 @pytest.fixture(autouse=True)
@@ -86,30 +90,45 @@ def test_available_versions_passthrough_without_mirror(compiler, mocker):
     listing.assert_called_once_with(artifact_base_url=None)
 
 
-def test_available_versions_skips_listing_when_mirror_configured(project, compiler, mocker):
+def test_available_versions_lists_from_mirror_when_browsable(project, compiler, mocker):
     listing = mocker.patch(
         "ape_solidity.compiler.get_installable_solc_versions",
-        side_effect=AssertionError("version listing should not run in mirror mode"),
+        return_value=[EXACT_VERSION],
+    )
+    _clear_compiler_caches(compiler)
+
+    with project.temp_config(solidity={"artifact_base_url": MIRROR_URL}):
+        assert compiler._get_available_versions(project=project) == [EXACT_VERSION]
+        assert compiler._listing_failed(project=project) is False
+        assert compiler._using_artifact_mirror(project=project) is True
+
+    listing.assert_called_with(artifact_base_url=MIRROR_URL)
+
+
+def test_available_versions_falls_back_when_mirror_listing_raises(project, compiler, mocker):
+    listing = mocker.patch(
+        "ape_solidity.compiler.get_installable_solc_versions",
+        side_effect=SolcInstallationError("mirror is not browsable"),
     )
     _clear_compiler_caches(compiler)
 
     with project.temp_config(solidity={"artifact_base_url": MIRROR_URL}):
         assert compiler._get_available_versions(project=project) == []
-        assert compiler._using_artifact_mirror(project=project) is True
+        assert compiler._listing_failed(project=project) is True
 
-    listing.assert_not_called()
+    listing.assert_called_with(artifact_base_url=MIRROR_URL)
 
 
-def test_available_versions_skips_listing_when_env_mirror_set(compiler, mocker, monkeypatch):
+def test_available_versions_lists_when_env_mirror_set(compiler, mocker, monkeypatch):
     listing = mocker.patch(
         "ape_solidity.compiler.get_installable_solc_versions",
-        side_effect=AssertionError("version listing should not run in mirror mode"),
+        return_value=[EXACT_VERSION],
     )
     monkeypatch.setenv("SOLCX_ARTIFACT_BASE_URL", MIRROR_URL)
     _clear_compiler_caches(compiler)
 
-    assert compiler.available_versions == []
-    listing.assert_not_called()
+    assert compiler.available_versions == [EXACT_VERSION]
+    listing.assert_called_once_with(artifact_base_url=None)
 
 
 def test_install_solc_passthrough_without_mirror(compiler, mocker):
@@ -158,7 +177,7 @@ def test_mirror_mode_installs_configured_version(compiler, mocker, mock_add_comm
     )
     listing = mocker.patch(
         "ape_solidity.compiler.get_installable_solc_versions",
-        side_effect=AssertionError("version listing should not run in mirror mode"),
+        return_value=[EXACT_VERSION],
     )
     mocker.patch.object(
         type(compiler),
@@ -191,6 +210,43 @@ contract NeedsCompiler {}
     mock_add_commit_hash.assert_called()
 
 
+def test_mirror_mode_uses_listed_versions_when_browsable(
+    compiler, mocker, mock_add_commit_hash, tmp_path
+):
+    install = mocker.patch(
+        "ape_solidity.compiler.install_solc",
+        return_value=EXACT_VERSION,
+    )
+    listing = mocker.patch(
+        "ape_solidity.compiler.get_installable_solc_versions",
+        return_value=[EXACT_VERSION, Version("0.8.20")],
+    )
+    mocker.patch.object(
+        type(compiler),
+        "installed_versions",
+        new_callable=mock.PropertyMock,
+        return_value=[],
+    )
+    project = create_solidity_project(
+        tmp_path,
+        {
+            "Range.sol": """// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.0;
+contract Range {}
+"""
+        },
+        config_yaml=(f"name: SolidityProject\nsolidity:\n  artifact_base_url: {MIRROR_URL}\n"),
+    )
+    path = project.sources.lookup("contracts/Range.sol")
+
+    actual = compiler.get_version_map((path,), project=project)
+
+    assert COMMIT_VERSION in actual
+    listing.assert_called_with(artifact_base_url=MIRROR_URL)
+    install.assert_called_once_with(EXACT_VERSION, show_progress=True, artifact_base_url=MIRROR_URL)
+    mock_add_commit_hash.assert_called()
+
+
 def test_mirror_mode_installs_exact_pragma_version(
     compiler, mocker, mock_add_commit_hash, tmp_path
 ):
@@ -200,7 +256,7 @@ def test_mirror_mode_installs_exact_pragma_version(
     )
     listing = mocker.patch(
         "ape_solidity.compiler.get_installable_solc_versions",
-        side_effect=AssertionError("version listing should not run in mirror mode"),
+        side_effect=SolcInstallationError("mirror is not browsable"),
     )
     mocker.patch.object(
         type(compiler),
@@ -229,7 +285,7 @@ contract RangeImport is Exact {}
 
     assert COMMIT_VERSION in actual
     install.assert_called_once_with(EXACT_VERSION, show_progress=True, artifact_base_url=MIRROR_URL)
-    listing.assert_not_called()
+    listing.assert_called_with(artifact_base_url=MIRROR_URL)
     mock_add_commit_hash.assert_called()
 
 
@@ -240,7 +296,7 @@ def test_mirror_mode_uses_installed_version_for_range_pragma(compiler, mocker, t
     )
     listing = mocker.patch(
         "ape_solidity.compiler.get_installable_solc_versions",
-        side_effect=AssertionError("version listing should not run in mirror mode"),
+        side_effect=SolcInstallationError("mirror is not browsable"),
     )
     mocker.patch.object(
         type(compiler),
@@ -280,7 +336,7 @@ def test_mirror_mode_range_pragma_without_installed_version_errors(compiler, moc
     )
     mocker.patch(
         "ape_solidity.compiler.get_installable_solc_versions",
-        side_effect=AssertionError("version listing should not run in mirror mode"),
+        side_effect=SolcInstallationError("mirror is not browsable"),
     )
     mocker.patch.object(
         type(compiler),
@@ -311,7 +367,7 @@ def test_mirror_mode_missing_pragma_without_installed_version_errors(compiler, m
     )
     mocker.patch(
         "ape_solidity.compiler.get_installable_solc_versions",
-        side_effect=AssertionError("version listing should not run in mirror mode"),
+        side_effect=SolcInstallationError("mirror is not browsable"),
     )
     mocker.patch.object(
         type(compiler),
@@ -330,7 +386,7 @@ contract MissingPragma {}
     )
     path = project.sources.lookup("contracts/MissingPragma.sol")
 
-    with pytest.raises(SolcInstallError, match="artifact registry is configured"):
+    with pytest.raises(SolcInstallError, match="could not be listed"):
         compiler.get_version_map((path,), project=project)
 
 
@@ -341,7 +397,7 @@ def test_mirror_mode_compile_code_installs_exact_pragma(compiler, mocker, tmp_pa
     )
     mocker.patch(
         "ape_solidity.compiler.get_installable_solc_versions",
-        side_effect=AssertionError("version listing should not run in mirror mode"),
+        side_effect=SolcInstallationError("mirror is not browsable"),
     )
     mocker.patch.object(
         type(compiler),
@@ -365,7 +421,7 @@ def test_mirror_mode_compile_code_installs_exact_pragma(compiler, mocker, tmp_pa
 def test_get_versions_uses_exact_pragma_in_mirror_mode(compiler, mocker, tmp_path):
     mocker.patch(
         "ape_solidity.compiler.get_installable_solc_versions",
-        side_effect=AssertionError("version listing should not run in mirror mode"),
+        side_effect=SolcInstallationError("mirror is not browsable"),
     )
     mocker.patch.object(
         type(compiler),
