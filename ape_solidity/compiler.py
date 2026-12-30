@@ -13,6 +13,7 @@ from ape.utils import cached_property, get_full_extension, get_relative_path
 from ape.version import version
 from eth_pydantic_types import HexBytes
 from eth_utils import add_0x_prefix, is_0x_prefixed
+from ethpm_types import ErrorABI
 from ethpm_types.source import Compiler, Content
 from packaging.version import Version
 from pydantic import model_validator
@@ -518,6 +519,7 @@ class SolidityCompiler(CompilerAPI):
             if not contracts:
                 continue
 
+            library_errors = _get_library_errors(output)
             input_contract_names: list[str] = []
             for source_id, contracts_out in contracts.items():
                 for name, _ in contracts_out.items():
@@ -528,6 +530,12 @@ class SolidityCompiler(CompilerAPI):
                             input_contract_names.append(name)
 
             for source_id, contracts_out in contracts.items():
+                errors: dict[str, ErrorABI] = {}
+                if library_errors:
+                    sources = {source_id, *(i.source_id for i in import_tree[source_id])}
+                    for lib_source in sorted(library_errors.keys() & sources):
+                        errors.update(library_errors[lib_source])
+
                 for contract_name, ct_data in contracts_out.items():
                     if contract_name not in input_contract_names:
                         # Only return ContractTypes explicitly asked for.
@@ -564,6 +572,12 @@ class SolidityCompiler(CompilerAPI):
                     ct_data["devdoc"] = load_dict(ct_data["devdoc"])
                     ct_data["sourcemap"] = evm_data["bytecode"]["sourceMap"]
                     contract_type = ContractType.model_validate(ct_data)
+                    if errors and deployment_bytecode != "0x":
+                        existing = contract_type.errors
+                        for selector, error in errors.items():
+                            if selector not in existing:
+                                contract_type.abi.append(error)
+
                     yield contract_type
                     contract_types.append(contract_type)
                     contract_versions[contract_name] = solc_version
@@ -1160,6 +1174,24 @@ def process_licenses(contract: str) -> str:
     contract_with_single_license = f"{license_line}\n{contract_without_licenses}"
 
     return contract_with_single_license
+
+
+def _get_library_errors(output: dict) -> dict[str, dict[str, ErrorABI]]:
+    # solc omits errors raised via assembly from the caller's ABI, but includes
+    # them in the library's ABI even for imports we don't return to Ape.
+    errors: dict[str, dict[str, ErrorABI]] = defaultdict(dict)
+    for source_id, source in output.get("sources", {}).items():
+        for node in source.get("ast", {}).get("nodes", []):
+            if node.get("contractKind") != "library":
+                continue
+
+            library = output["contracts"].get(source_id, {}).get(node["name"], {})
+            for item in library.get("abi", []):
+                if item["type"] == "error":
+                    error = ErrorABI.model_validate(item)
+                    errors[source_id][error.selector] = error
+
+    return errors
 
 
 def _get_sol_panic(revert_message: str) -> type[RuntimeErrorUnion] | None:
