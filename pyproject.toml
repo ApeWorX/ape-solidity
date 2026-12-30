@@ -26,7 +26,7 @@ classifiers = [
 ]
 requires-python = ">=3.10"
 dependencies = [
-    "py-solc-x>=2.0.2,<3",
+    "py-solc-x>=2.2.0,<3",
     "eth-ape>=0.8.4,<0.9",
     "ethpm-types",  # Use same version as eth-ape
     "eth-pydantic-types",
@@ -146,9 +146,3 @@ install: Tests that will install a solc version (slow)
 
 [tool.mdformat]
 number = true
-
-# TODO: Remove this git pin and require the released py-solc-x version that
-# adds ``artifact_base_url`` before merging. The unreleased API lives on
-# https://github.com/ApeWorX/py-solc-x/pull/178
-[tool.uv.sources]
-py-solc-x = { git = "https://github.com/ApeWorX/py-solc-x.git", branch = "cursor/artifact-registry-mirror-4263" }
