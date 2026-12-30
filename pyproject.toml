@@ -26,7 +26,7 @@ classifiers = [
 ]
 requires-python = ">=3.10"
 dependencies = [
-    "py-solc-x>=2.0.2,<3",
+    "py-solc-x>=2.2.0,<3",
     "eth-ape>=0.8.4,<0.9",
     "ethpm-types",  # Use same version as eth-ape
     "eth-pydantic-types",
